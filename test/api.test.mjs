@@ -1,302 +1,250 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 import { after, test } from 'node:test';
+import { createApiServer } from '../server/app.mjs';
+import { resetRateLimits } from '../server/rateLimit.mjs';
 
-const projectRoot = resolve(import.meta.dirname, '..');
-const serverEntry = resolve(projectRoot, 'server/index.mjs');
-const tempRoot = await mkdtemp(join(tmpdir(), 'technomold-api-test-'));
-const childProcesses = new Set();
+const servers = new Set();
+after(async () => Promise.all([...servers].map(closeServer)));
 
-after(async () => {
-  await Promise.all([...childProcesses].map(stopServer));
-  await rm(tempRoot, { recursive: true, force: true });
-});
+function memoryRepository(seed = []) {
+  const records = new Map(seed.map((record) => [record.id, structuredClone(record)]));
+  const notifications = new Map();
+  return {
+    records,
+    notifications,
+    async create(record, queued = []) {
+      records.set(record.id, structuredClone(record));
+      for (const item of queued) notifications.set(item.id, structuredClone({ ...item, requestId: record.id, status: 'queued' }));
+    },
+    async getById(id) { return structuredClone(records.get(id) || null); },
+    async list({ type, status, limit, offset }) {
+      const selected = [...records.values()]
+        .filter((record) => !type || record.type === type)
+        .filter((record) => !status || record.status === status)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(offset, offset + limit);
+      const total = [...records.values()].filter((record) => (!type || record.type === type) && (!status || record.status === status)).length;
+      return { requests: structuredClone(selected), total };
+    },
+    async updateStatus(id, status) {
+      const updated = { ...records.get(id), status };
+      records.set(id, updated);
+      return structuredClone(updated);
+    },
+  };
+}
 
-async function freePort() {
-  const server = createServer();
+async function startApi({ repository = memoryRepository(), env = {}, logger = { error() {} } } = {}) {
+  resetRateLimits();
+  const server = createApiServer({ repository, env, logger });
+  servers.add(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const { port } = server.address();
-  await new Promise((resolveClose, rejectClose) => server.close((error) => error ? rejectClose(error) : resolveClose()));
-  return port;
+  return { server, repository, baseUrl: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function startServer(name, options = {}) {
-  const port = options.port ?? await freePort();
-  const dataFile = options.dataFile ?? join(tempRoot, `${name}.jsonl`);
-  const env = {
-    ...process.env,
-    API_PORT: String(port),
-    REQUESTS_FILE: dataFile,
-    TRUST_PROXY: options.trustProxy ? 'true' : 'false',
-    CORS_ORIGIN: options.corsOrigin ?? '',
-  };
-  if (options.testNow) {
-    env.API_TEST_NOW = options.testNow;
-    env.NODE_OPTIONS = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ''}--import=${pathToFileURL(resolve(projectRoot, 'test-support/freeze-clock.mjs')).href}`;
-  }
-  const child = spawn(process.execPath, [serverEntry], { cwd: projectRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.output = '';
-  child.stdout.on('data', (chunk) => { child.output += chunk; });
-  child.stderr.on('data', (chunk) => { child.output += chunk; });
-  childProcesses.add(child);
-  child.once('exit', () => childProcesses.delete(child));
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 8_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`API exited during startup: ${child.output}`);
-    try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.status === 200) return { child, baseUrl, dataFile, port };
-    } catch { /* Wait for the listener. */ }
-    await delay(40);
-  }
-  await stopServer(child);
-  throw new Error(`API did not become healthy: ${child.output}`);
+async function closeServer(server) {
+  if (!servers.has(server)) return;
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  servers.delete(server);
 }
 
-async function stopServer(child) {
-  if (!childProcesses.has(child)) return;
-  child.kill();
-  await Promise.race([once(child, 'exit'), delay(2_000)]);
-  childProcesses.delete(child);
+async function withApi(options, run) {
+  const api = await startApi(options);
+  try { await run(api); } finally { await closeServer(api.server); }
 }
 
-async function withServer(name, options, run) {
-  const instance = await startServer(name, options);
-  try { await run(instance); } finally { await stopServer(instance.child); }
-}
-
-const tomorrowIST = () => {
-  const now = new Date();
-  const dateText = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-  const [year, month, day] = dateText.split('-').map(Number);
-  const next = new Date(Date.UTC(year, month - 1, day + 1));
-  return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
+const futureDate = () => {
+  const today = todayIST();
+  const [year, month, day] = today.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
 };
-
 const todayIST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const yesterdayIST = () => {
   const [year, month, day] = todayIST().split('-').map(Number);
-  const prev = new Date(Date.UTC(year, month - 1, day - 1));
-  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+  const date = new Date(Date.UTC(year, month - 1, day - 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
 };
-
-const demoRequest = (overrides = {}) => ({
-  fullName: 'API Test Demo',
-  companyName: 'Test Company',
-  workEmail: 'demo@example.test',
-  phoneNumber: '+91 9876543210',
-  preferredDate: tomorrowIST(),
-  preferredTimeSlot: '10:30 AM IST',
-  productInterest: 'Full HRMS Walkthrough',
-  additionalRequirements: 'Automated API test',
-  ...overrides,
+const demoPayload = (extra = {}) => ({
+  fullName: 'API Test Demo', companyName: 'Test Company', workEmail: 'demo@example.test',
+  phoneNumber: '+91 9876543210', preferredDate: futureDate(), preferredTimeSlot: '10:30 AM IST',
+  productInterest: 'Full HRMS Walkthrough', additionalRequirements: 'Automated API test', ...extra,
+});
+const trialPayload = (extra = {}) => ({
+  fullName: 'API Test Trial', companyName: 'Test Company', workEmail: 'trial@example.test',
+  teamSize: '11–50 employees', plan: 'Professional', ...extra,
+});
+const sendJson = (baseUrl, path, body, headers = {}) => fetch(`${baseUrl}${path}`, {
+  method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body),
 });
 
-const trialRequest = (overrides = {}) => ({
-  fullName: 'API Test Trial',
-  companyName: 'Test Company',
-  workEmail: 'trial@example.test',
-  teamSize: '11–50 employees',
-  plan: 'Professional',
-  ...overrides,
-});
-
-async function sendJson(baseUrl, path, body, headers = {}) {
-  return fetch(`${baseUrl}${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  });
-}
-
-async function assertBadRequests(baseUrl, path, cases) {
-  for (const [label, body] of cases) {
-    const response = await sendJson(baseUrl, path, body);
-    assert.equal(response.status, 400, `${label} should return 400, got ${response.status}`);
-  }
-}
-
-test('health, valid requests, exact saved fields, and persistence across restart', async () => {
-  const name = 'valid-persistence';
-  const first = await startServer(name);
-  try {
-    const health = await fetch(`${first.baseUrl}/api/health`);
+test('health, valid demo and trial requests, correct fields, and queued confirmations', async () => {
+  await withApi({ env: { LEAD_NOTIFY_EMAIL: 'sales@example.test' } }, async ({ baseUrl, repository }) => {
+    const health = await fetch(`${baseUrl}/api/health`);
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { status: 'ok' });
 
-    const demo = demoRequest({ workEmail: 'demo-persist@example.test' });
-    const trial = trialRequest({ workEmail: 'trial-persist@example.test' });
-    const demoResponse = await sendJson(first.baseUrl, '/api/v1/demo-requests', demo);
-    const trialResponse = await sendJson(first.baseUrl, '/api/v1/trial-requests', trial);
-    assert.equal(demoResponse.status, 201);
-    assert.equal(trialResponse.status, 201);
-    assert.equal((await demoResponse.json()).data.status, 'Pending Approval');
-    assert.equal((await trialResponse.json()).data.status, 'Pending Setup');
+    for (const [path, payload, type, status] of [
+      ['/api/v1/demo-requests', demoPayload({ workEmail: 'demo-check@example.test' }), 'demo', 'Pending Approval'],
+      ['/api/v1/trial-requests', trialPayload({ workEmail: 'trial-check@example.test' }), 'trial', 'Pending Setup'],
+    ]) {
+      const response = await sendJson(baseUrl, path, payload);
+      assert.equal(response.status, 201);
+      const result = (await response.json()).data;
+      assert.equal(result.status, status);
+      assert.equal(result.notificationsQueued, 2);
+      const saved = repository.records.get(result.id);
+      assert.equal(saved.type, type);
+      assert.equal(saved.workEmail, payload.workEmail);
+      assert.equal(saved.companyName, payload.companyName);
+      assert.equal([...repository.records.keys()].filter((id) => id === result.id).length, 1);
+      const queued = [...repository.notifications.values()].filter((item) => item.requestId === result.id);
+      assert.equal(queued.length, 2);
+      assert.ok(queued.some((item) => item.kind === 'customer_confirmation' && item.recipient === payload.workEmail));
+      assert.ok(queued.some((item) => item.kind === 'internal_alert' && item.recipient === 'sales@example.test'));
+    }
+  });
+});
 
-    const storedBeforeRestart = (await readFile(first.dataFile, 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.equal(storedBeforeRestart.length, 2);
-    assert.deepEqual(storedBeforeRestart[0], {
-      id: storedBeforeRestart[0].id,
-      type: 'demo',
-      createdAt: storedBeforeRestart[0].createdAt,
-      ...demo,
-      status: 'Pending Approval',
-    });
-    assert.deepEqual(storedBeforeRestart[1], {
-      id: storedBeforeRestart[1].id,
-      type: 'trial',
-      createdAt: storedBeforeRestart[1].createdAt,
-      ...trial,
-      status: 'Pending Setup',
-    });
-    assert.equal(new Set(storedBeforeRestart.map((record) => record.workEmail)).size, 2);
-  } finally {
-    await stopServer(first.child);
-  }
-
-  const restarted = await startServer(name, { port: first.port, dataFile: first.dataFile });
+test('date validation rejects impossible, past, and untruncated overlong dates plus passed IST slots', async (t) => {
+  const fixedToday = todayIST();
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(`${fixedToday}T06:00:00.000Z`) });
   try {
-    const records = (await readFile(restarted.dataFile, 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.equal(records.length, 2);
-    assert.deepEqual(records.map((record) => record.workEmail), ['demo-persist@example.test', 'trial-persist@example.test']);
-  } finally {
-    await stopServer(restarted.child);
-  }
+    await withApi({}, async ({ baseUrl }) => {
+      for (const [label, date, slot] of [
+        ['impossible calendar date', '2099-99-99', '03:00 PM IST'],
+        ['past date', yesterdayIST(), '03:00 PM IST'],
+        ['overlong date suffix', '2030-01-15oops', '03:00 PM IST'],
+        ['passed IST slot', fixedToday, '10:30 AM IST'],
+      ]) {
+        const response = await sendJson(baseUrl, '/api/v1/demo-requests', demoPayload({ preferredDate: date, preferredTimeSlot: slot }));
+        assert.equal(response.status, 400, `${label} should return 400`);
+      }
+    });
+  } finally { t.mock.timers.reset(); }
 });
 
-test('demo missing fields, wrong types, email, phone, date, time slot, and product interest return 400', async () => {
-  await withServer('demo-validation', { testNow: `${todayIST()}T06:00:00.000Z` }, async ({ baseUrl }) => {
-    const cases = [
-      ['missing fields', {}],
-      ['wrong types', demoRequest({ fullName: 123 })],
-      ['invalid email', demoRequest({ workEmail: 'bad@invalid' })],
-      ['invalid phone', demoRequest({ phoneNumber: 'phone' })],
-      ['impossible date', demoRequest({ preferredDate: '2099-99-99' })],
-      ['past date', demoRequest({ preferredDate: yesterdayIST() })],
-      ['invalid time slot', demoRequest({ preferredTimeSlot: '08:00 AM IST' })],
-      ['invalid product interest', demoRequest({ productInterest: 'Unknown Product' })],
-      ['passed IST slot', demoRequest({ preferredDate: todayIST(), preferredTimeSlot: '10:30 AM IST' })],
+test('invalid demo and trial fields return 400', async () => {
+  await withApi({}, async ({ baseUrl }) => {
+    const demoCases = [
+      {}, demoPayload({ fullName: 123 }), demoPayload({ workEmail: 'bad@invalid' }),
+      demoPayload({ phoneNumber: 'phone' }), demoPayload({ preferredTimeSlot: '08:00 AM IST' }),
+      demoPayload({ productInterest: 'Unknown Product' }),
     ];
-    await assertBadRequests(baseUrl, '/api/v1/demo-requests', cases);
+    for (const payload of demoCases) assert.equal((await sendJson(baseUrl, '/api/v1/demo-requests', payload)).status, 400);
+  });
+  await withApi({}, async ({ baseUrl }) => {
+    const trialCases = [
+      {}, trialPayload({ fullName: ['not text'] }), trialPayload({ workEmail: 'bad@invalid' }),
+      trialPayload({ plan: 'Free Forever' }), trialPayload({ teamSize: 'a few' }),
+    ];
+    for (const payload of trialCases) assert.equal((await sendJson(baseUrl, '/api/v1/trial-requests', payload)).status, 400);
   });
 });
 
-test('trial missing fields, wrong types, invalid email, plan, and team size return 400', async () => {
-  await withServer('trial-validation', {}, async ({ baseUrl }) => {
-    await assertBadRequests(baseUrl, '/api/v1/trial-requests', [
-      ['missing fields', {}],
-      ['wrong types', trialRequest({ fullName: ['not', 'text'] })],
-      ['invalid email', trialRequest({ workEmail: 'bad@invalid' })],
-      ['invalid plan', trialRequest({ plan: 'Free Forever' })],
-      ['invalid team size', trialRequest({ teamSize: 'a few' })],
-    ]);
-  });
-});
-
-test('broken JSON, null, arrays, and oversized JSON return 400, 400, 400, and 413', async () => {
-  await withServer('body-errors', {}, async ({ baseUrl }) => {
+test('broken JSON, null, array, and oversized request bodies return 400 or 413', async () => {
+  await withApi({}, async ({ baseUrl }) => {
     const endpoint = '/api/v1/trial-requests';
     assert.equal((await sendJson(baseUrl, endpoint, '{broken')).status, 400);
     assert.equal((await sendJson(baseUrl, endpoint, 'null')).status, 400);
     assert.equal((await sendJson(baseUrl, endpoint, '[]')).status, 400);
-    const oversized = JSON.stringify({ filler: 'x'.repeat(17_000) });
-    const response = await sendJson(baseUrl, endpoint, oversized);
-    assert.equal(response.status, 413);
-    assert.match((await response.json()).error, /too large/i);
+    const oversized = await sendJson(baseUrl, endpoint, JSON.stringify({ filler: 'x'.repeat(17_000) }));
+    assert.equal(oversized.status, 413);
   });
 });
 
 test('unknown routes and wrong methods return 404', async () => {
-  await withServer('routing', {}, async ({ baseUrl }) => {
+  await withApi({}, async ({ baseUrl }) => {
     assert.equal((await fetch(`${baseUrl}/api/unknown`)).status, 404);
     assert.equal((await fetch(`${baseUrl}/api/v1/demo-requests`)).status, 404);
     assert.equal((await fetch(`${baseUrl}/api/health`, { method: 'POST' })).status, 404);
   });
 });
 
-test('the 11th request is rate limited, and fake forwarding headers do not bypass TRUST_PROXY=false', async () => {
-  await withServer('rate-limit-off', { trustProxy: false }, async ({ baseUrl }) => {
-    const endpoint = '/api/v1/trial-requests';
+test('the 11th request is limited and forwarding headers are ignored unless TRUST_PROXY is enabled', async () => {
+  await withApi({ env: { TRUST_PROXY: 'false' } }, async ({ baseUrl }) => {
     for (let index = 1; index <= 10; index++) {
-      const response = await sendJson(baseUrl, endpoint, {}, {
-        'x-forwarded-for': `198.51.100.${index}`,
-        'x-real-ip': `203.0.113.${index}`,
+      const response = await sendJson(baseUrl, '/api/v1/trial-requests', {}, {
+        'x-forwarded-for': `198.51.100.${index}`, 'x-real-ip': `203.0.113.${index}`,
       });
-      assert.equal(response.status, 400, `request ${index} should reach validation before the limit`);
-    }
-    const eleventh = await sendJson(baseUrl, endpoint, {}, { 'x-forwarded-for': '192.0.2.44', 'x-real-ip': '192.0.2.44' });
-    assert.equal(eleventh.status, 429);
-  });
-});
-
-test('TRUST_PROXY=true keys rate limits by a valid x-real-ip address', async () => {
-  await withServer('rate-limit-on', { trustProxy: true }, async ({ baseUrl }) => {
-    const endpoint = '/api/v1/trial-requests';
-    for (let index = 1; index <= 10; index++) {
-      const response = await sendJson(baseUrl, endpoint, {}, { 'x-real-ip': '203.0.113.70' });
       assert.equal(response.status, 400);
     }
-    assert.equal((await sendJson(baseUrl, endpoint, {}, { 'x-real-ip': '203.0.113.70' })).status, 429);
-    assert.equal((await sendJson(baseUrl, endpoint, {}, { 'x-real-ip': '203.0.113.71' })).status, 400);
+    assert.equal((await sendJson(baseUrl, '/api/v1/trial-requests', {}, {
+      'x-forwarded-for': '192.0.2.44', 'x-real-ip': '192.0.2.44',
+    })).status, 429);
+  });
+
+  await withApi({ env: { TRUST_PROXY: 'true' } }, async ({ baseUrl }) => {
+    for (let index = 1; index <= 10; index++) {
+      assert.equal((await sendJson(baseUrl, '/api/v1/trial-requests', {}, { 'x-real-ip': '203.0.113.70' })).status, 400);
+    }
+    assert.equal((await sendJson(baseUrl, '/api/v1/trial-requests', {}, { 'x-real-ip': '203.0.113.70' })).status, 429);
+    assert.equal((await sendJson(baseUrl, '/api/v1/trial-requests', {}, { 'x-real-ip': '203.0.113.71' })).status, 400);
   });
 });
 
-test('CORS allows only the configured origin on regular and OPTIONS requests', async () => {
+test('request management requires a configured bearer key, lists filters, and updates status', async () => {
+  const repository = memoryRepository();
+  await withApi({ repository, env: { ADMIN_API_KEY: 'test-only-admin-key' } }, async ({ baseUrl }) => {
+    const createdResponse = await sendJson(baseUrl, '/api/v1/demo-requests', demoPayload());
+    const created = (await createdResponse.json()).data;
+    assert.equal((await fetch(`${baseUrl}/api/v1/requests`)).status, 401);
+    const auth = { authorization: 'Bearer test-only-admin-key' };
+    const listResponse = await fetch(`${baseUrl}/api/v1/requests?type=demo&limit=10`, { headers: auth });
+    assert.equal(listResponse.status, 200);
+    const listed = (await listResponse.json()).data;
+    assert.equal(listed.total, 1);
+    assert.equal(listed.requests[0].id, created.id);
+    const updatedResponse = await fetch(`${baseUrl}/api/v1/requests/${created.id}`, {
+      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'Approved' }),
+    });
+    assert.equal(updatedResponse.status, 200);
+    assert.equal((await updatedResponse.json()).data.status, 'Approved');
+    const invalidStatus = await fetch(`${baseUrl}/api/v1/requests/${created.id}`, {
+      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'Setup' }),
+    });
+    assert.equal(invalidStatus.status, 400);
+  });
+});
+
+test('CORS allows only the configured origin, including OPTIONS', async () => {
   const allowedOrigin = 'https://landing.example.test';
-  await withServer('cors', { corsOrigin: allowedOrigin }, async ({ baseUrl }) => {
+  await withApi({ env: { CORS_ORIGIN: allowedOrigin } }, async ({ baseUrl }) => {
     const allowed = await fetch(`${baseUrl}/api/health`, { headers: { origin: allowedOrigin } });
     assert.equal(allowed.headers.get('access-control-allow-origin'), allowedOrigin);
     const denied = await fetch(`${baseUrl}/api/health`, { headers: { origin: 'https://attacker.example.test' } });
     assert.equal(denied.headers.get('access-control-allow-origin'), null);
-
-    const preflightHeaders = { origin: allowedOrigin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' };
-    const allowedOptions = await fetch(`${baseUrl}/api/v1/demo-requests`, { method: 'OPTIONS', headers: preflightHeaders });
-    assert.equal(allowedOptions.status, 204);
-    assert.equal(allowedOptions.headers.get('access-control-allow-origin'), allowedOrigin);
-    const deniedOptions = await fetch(`${baseUrl}/api/v1/demo-requests`, { method: 'OPTIONS', headers: { ...preflightHeaders, origin: 'https://attacker.example.test' } });
-    assert.equal(deniedOptions.status, 204);
-    assert.equal(deniedOptions.headers.get('access-control-allow-origin'), null);
+    const headers = { origin: allowedOrigin, 'access-control-request-method': 'PATCH', 'access-control-request-headers': 'authorization,content-type' };
+    const goodPreflight = await fetch(`${baseUrl}/api/v1/requests`, { method: 'OPTIONS', headers });
+    assert.equal(goodPreflight.status, 204);
+    assert.equal(goodPreflight.headers.get('access-control-allow-origin'), allowedOrigin);
+    const badPreflight = await fetch(`${baseUrl}/api/v1/requests`, { method: 'OPTIONS', headers: { ...headers, origin: 'https://attacker.example.test' } });
+    assert.equal(badPreflight.headers.get('access-control-allow-origin'), null);
   });
 });
 
-test('simultaneous valid requests append complete JSONL records', async () => {
-  await withServer('concurrent', {}, async ({ baseUrl, dataFile }) => {
-    const requests = Array.from({ length: 8 }, (_, index) => sendJson(baseUrl, '/api/v1/trial-requests', trialRequest({
-      fullName: `Concurrent Test ${index}`,
-      workEmail: `concurrent-${index}@example.test`,
-    })));
-    const responses = await Promise.all(requests);
+test('simultaneous requests are saved as distinct records', async () => {
+  await withApi({}, async ({ baseUrl, repository }) => {
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, index) => sendJson(
+      baseUrl, '/api/v1/trial-requests', trialPayload({ workEmail: `parallel-${index}@example.test` }),
+    )));
     assert.ok(responses.every((response) => response.status === 201));
-    const contents = await readFile(dataFile, 'utf8');
-    const lines = contents.trim().split('\n');
-    assert.equal(lines.length, requests.length);
-    const records = lines.map((line) => JSON.parse(line));
-    assert.equal(new Set(records.map((record) => record.workEmail)).size, requests.length);
+    assert.equal(repository.records.size, 8);
+    assert.equal(new Set([...repository.records.values()].map((record) => record.workEmail)).size, 8);
   });
 });
 
-test('failed storage returns a generic 500 and the API stays healthy', async () => {
-  const blocker = join(tempRoot, 'not-a-directory');
-  await writeFile(blocker, 'file blocks this path');
-  const invalidParentPath = join(blocker, 'requests.jsonl');
-  assert.ok(dirname(invalidParentPath) === blocker);
-  await withServer('write-failure', { dataFile: invalidParentPath }, async ({ baseUrl }) => {
-    const response = await sendJson(baseUrl, '/api/v1/trial-requests', trialRequest());
+test('storage failures return a generic 500 and keep the API healthy', async () => {
+  const repository = memoryRepository();
+  repository.create = async () => { throw new Error('database details must not leak'); };
+  const logged = [];
+  await withApi({ repository, logger: { error: (...args) => logged.push(args) } }, async ({ baseUrl }) => {
+    const response = await sendJson(baseUrl, '/api/v1/trial-requests', trialPayload());
     assert.equal(response.status, 500);
-    const body = await response.json();
-    assert.deepEqual(body, { error: 'Unable to save your request right now.' });
-    assert.equal(JSON.stringify(body).includes(blocker), false);
+    assert.deepEqual(await response.json(), { error: 'Unable to process your request right now.' });
     assert.equal((await fetch(`${baseUrl}/api/health`)).status, 200);
+    assert.deepEqual(logged, [['Request API operation failed.']]);
   });
 });

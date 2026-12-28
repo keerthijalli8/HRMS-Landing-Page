@@ -43,7 +43,9 @@ function validateDemo(body) {
   const companyName = text(body.companyName, 160);
   const workEmail = text(body.workEmail, 254).toLowerCase();
   const phoneNumber = text(body.phoneNumber, 40);
-  const preferredDate = text(body.preferredDate, 10);
+  // Validate the complete string. Truncating malformed date input could turn
+  // it into a different, valid calendar date.
+  const preferredDate = typeof body.preferredDate === 'string' ? body.preferredDate.trim() : '';
   const preferredTimeSlot = text(body.preferredTimeSlot, 40);
   const productInterest = text(body.productInterest, 80);
   const additionalRequirements = text(body.additionalRequirements, 500);

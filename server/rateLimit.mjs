@@ -19,3 +19,7 @@ const now = Date.now();
   windows.set(key, recent);
   return false;
 }
+
+export function resetRateLimits() {
+  windows.clear();
+}
