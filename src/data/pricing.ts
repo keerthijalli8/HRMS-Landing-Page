@@ -1,0 +1,58 @@
+import type { PricingPlan } from '../types/landing';
+
+export const PRICING_PLANS: PricingPlan[] = [
+  {
+    id: 'PLN-STARTER',
+    name: 'Starter',
+    tagline: 'Essential HR tools for small teams.',
+    monthlyPrice: 99,
+    annualPrice: 999,
+    branches: 1,
+    storageGb: 5,
+    ctaLabel: 'Start Free Trial',
+    features: [
+      'Unified Dashboard',
+      'Employee Management',
+      'Face & GPS Attendance',
+      'Leave Management',
+      '1 branch location · 5 GB storage',
+    ],
+  },
+  {
+    id: 'PLN-PRO',
+    name: 'Professional',
+    tagline: 'Advanced HR tools for growing businesses.',
+    monthlyPrice: 199,
+    annualPrice: 1999,
+    branches: 5,
+    storageGb: 50,
+    popular: true,
+    ctaLabel: 'Start Free Trial',
+    features: [
+      'Everything in Starter',
+      'Automated Payroll & Payslips',
+      'Performance Reviews & Goals',
+      'Document Management Vault',
+      '5 branch locations · 50 GB storage',
+      'Priority onboarding support',
+    ],
+  },
+  {
+    id: 'PLN-ENT',
+    name: 'Enterprise',
+    tagline: 'Complete HR management with advanced access.',
+    monthlyPrice: 349,
+    annualPrice: 3499,
+    branches: 25,
+    storageGb: 250,
+    ctaLabel: 'Talk to Sales',
+    features: [
+      'Everything in Professional',
+      'Recruitment & Onboarding Portal',
+      'Reports & Analytics Suite',
+      'API Access & Live Sync',
+      'Security & Face Audit Logs',
+      '25 branch locations · 250 GB storage',
+    ],
+  },
+];
