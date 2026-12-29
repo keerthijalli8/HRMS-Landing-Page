@@ -86,12 +86,12 @@ export function ComparisonAndModules() {
                     <th className="px-6 py-4 text-slate-500 dark:text-slate-400">
                       Spreadsheets / Legacy
                     </th>
-                    <th className="rounded-t-2xl bg-brand-50/70 px-6 py-4 text-brand-800 dark:bg-brand-950/40 dark:text-brand-300">
+                    <th className="bg-brand-50/70 px-6 py-4 text-slate-900 dark:bg-transparent dark:text-white">
                       Technomold HRMS
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200/80 text-sm dark:divide-slate-800">
+                <tbody className="divide-y divide-slate-200/80 text-sm dark:divide-slate-700">
                   {COMPARISON_ROWS.map((row) => (
                     <tr key={row.capability}>
                       <td className="py-4 pr-6 font-semibold text-slate-900 dark:text-white">
@@ -103,7 +103,7 @@ export function ComparisonAndModules() {
                           <span>{row.legacy}</span>
                         </span>
                       </td>
-                      <td className="bg-brand-50/50 px-6 py-4 font-medium text-slate-900 dark:bg-brand-950/25 dark:text-slate-100">
+                      <td className="bg-brand-50/50 px-6 py-4 font-medium text-slate-900 dark:bg-transparent dark:text-slate-100">
                         <span className="inline-flex items-start gap-2">
                           <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
                           <span>{row.technomold}</span>
