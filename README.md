@@ -37,9 +37,13 @@ npm run migrate:requests
 
 The import is idempotent by request ID and leaves the source JSONL file in place.
 
-Request management requires `ADMIN_API_KEY` and a bearer token. `GET /api/v1/requests` supports `type`, `status`, `limit` (1–100), and `offset` query parameters. `PATCH /api/v1/requests/:id` accepts a JSON body such as `{ "status": "Approved" }` for demos, or `Setup` for trials. Valid demo statuses are `Pending Approval`, `Approved`, and `Rejected`; valid trial statuses are `Pending Setup`, `Setup`, and `Rejected`.
+Request management requires `ADMIN_API_KEY` and a bearer token. `GET /api/v1/requests` supports `type`, `status`, `limit` (1–100), and `offset` query parameters. `PATCH /api/v1/requests/:id` accepts `APPROVED` or `REJECTED` for a pending demo request; a demo review can be recorded only once. Demo submissions collect full name, work email, mobile number, company name, designation, employee count, and country, and start at `PENDING`. Trial statuses remain `Pending Setup`, `Setup`, and `Rejected`.
 
-Each accepted request also adds a customer confirmation to the PostgreSQL outbox. When `LEAD_NOTIFY_EMAIL` is set, it queues an internal alert too. The email provider has not been selected yet, so messages are queued and are not sent until `EMAIL_PROVIDER_MODULE` points to a provider adapter that exports `sendEmail({ to, subject, text })`. Run `npm run send-notifications` to process queued messages after configuring that adapter. Provider credentials and configuration belong in the environment used by that adapter.
+This landing-page API handles demo-request intake and review only. It does not implement company registration, secure registration links, document verification/storage, registration audit records, tenant provisioning, or gated demo access. An approved demo request must not be treated as demo access. Those steps require the HRMS backend and database workflow described in the implementation report.
+
+Each accepted request also adds a customer confirmation to the PostgreSQL outbox. Demo confirmations, trial confirmations, and optional internal alerts have branded HTML and plain-text templates. Dynamic values are HTML-escaped. When `LEAD_NOTIFY_EMAIL` is set, an internal alert is queued too. `EMAIL_PROVIDER_MODULE` selects an adapter module exporting `createEmailProvider({ env })`; the default is `./server/emailProvider.mjs`, a provider-independent SMTP adapter. It reads `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_REQUIRE_TLS`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM`. If required settings are missing, the worker logs that messages remain queued and does not claim them or consume an attempt. Put credentials in the deployment secret store or local ignored `.env`, never in Git.
+
+Run `npm run send-notifications` as a long-running worker process. It polls every `NOTIFICATION_POLL_INTERVAL_MS` milliseconds (default 30000). `npm run send-notifications -- --once` processes one batch and exits. Failed messages are retried after 1, 5, and 15 minutes: one initial attempt plus up to three retries. After attempt four, the outbox row is marked failed. Claims use a transaction and `FOR UPDATE SKIP LOCKED`; a five-minute claim lease makes jobs eligible again after a worker crash. Keep the worker running as a separate managed service beside the API (for example, a service manager or container process with automatic restart on failure). Do not run it as a one-off deployment command. SMTP is generic; configure the approved provider’s SMTP settings before starting the worker.
 
 ## Deployment
 
@@ -53,10 +57,10 @@ Each accepted request also adds a customer confirmation to the PostgreSQL outbox
 
 2. Publish the generated `dist/` directory on a static host. Configure the host to serve `index.html` as the SPA fallback for application paths such as `/solutions/...`, while serving existing static assets normally.
 3. Deploy the whole `server/` folder and run its entry point through `npm run api` (or `node server/index.mjs` from the project root). Route `/api/*` from the public site/API host to that service without rewriting the API paths. Keep the API service private behind the reverse proxy when possible. When it is cross-origin, set `CORS_ORIGIN` to the exact public site origin and set `VITE_API_BASE_URL` at build time.
-4. Set `DATABASE_URL` for PostgreSQL and keep the database persistent and backed up. Set `ADMIN_API_KEY` to a generated secret for request management. Set `LEAD_NOTIFY_EMAIL` when internal lead notifications need a recipient. Set `EMAIL_PROVIDER_MODULE` after choosing and configuring an email provider adapter.
+4. Set `DATABASE_URL` for PostgreSQL and keep the database persistent and backed up. Set `ADMIN_API_KEY` to a generated secret for request management. Set `LEAD_NOTIFY_EMAIL` when internal lead notifications need a recipient. Run `npm run send-notifications` as a separate managed worker after the approved SMTP settings are present.
 5. Leave `TRUST_PROXY=false` unless the service is behind a trusted reverse proxy that overwrites `X-Real-IP`; only then set `TRUST_PROXY=true`. This keeps the request rate limit keyed to the verified client IP.
 
-Email confirmation and internal alert messages are queued in PostgreSQL with each lead. Delivery still needs the provider choice, provider credentials, and an internal alert recipient if desired.
+Email confirmation and internal alert messages are queued in PostgreSQL with each lead. Actual delivery still needs the approved provider’s SMTP values and `LEAD_NOTIFY_EMAIL` if internal alerts are desired.
 
 ## Scripts
 
@@ -67,6 +71,8 @@ Email confirmation and internal alert messages are queued in PostgreSQL with eac
 - `npm run typecheck` — Run TypeScript strict type-checking
 - `npm run build` — Type-check and build production bundle to `dist/`
 - `npm run preview` — Preview production build locally on port `5175`
+
+The PostgreSQL + mock SMTP integration test is skipped unless `TEST_DATABASE_URL` points to an isolated test database. It creates and drops a uniquely named schema and never contacts a real SMTP service.
 
 ## Key Sections
 

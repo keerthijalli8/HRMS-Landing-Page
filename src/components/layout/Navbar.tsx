@@ -2,18 +2,19 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import { createPortal } from 'react-dom';
 import { ArrowRight, ChevronDown, Menu, X } from 'lucide-react';
 import { NAV_LINKS, ROLE_PORTALS } from '../../data';
-import { getLoginUrl } from '../../config/env';
 import { useScrolled } from '../../hooks/useScrolled';
 import type { NavDropdownGroup, NavDropdownItem, RolePortalId, ThemeMode } from '../../types/landing';
 import { Button } from '../ui/Button';
 import { Container } from '../ui/Container';
 import { ThemeToggle } from '../ui/ThemeToggle';
+import type { AuthEntryMode } from '../modals/AuthEntryModal';
 
 interface NavbarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onStartTrial: () => void;
   onBookDemo: () => void;
+  onOpenAuth: (mode: AuthEntryMode) => void;
 }
 
 const HOVER_SUPPRESSION_KEY = 'tm_nav_hover_suppressed_after_navigation';
@@ -34,7 +35,7 @@ function readHoverSuppression() {
   }
 }
 
-export function Navbar({ theme, onToggleTheme, onStartTrial, onBookDemo }: NavbarProps) {
+export function Navbar({ theme, onToggleTheme, onStartTrial, onBookDemo, onOpenAuth }: NavbarProps) {
   const scrolled = useScrolled(16);
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -335,7 +336,8 @@ export function Navbar({ theme, onToggleTheme, onStartTrial, onBookDemo }: Navba
 
           <div className="hidden items-center gap-2.5 lg:flex" onPointerEnter={() => setOpenDropdown(null)}>
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-            <a href={getLoginUrl()} target="_blank" rel="noreferrer" className="rounded-lg px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">Sign In</a>
+            <button type="button" onClick={() => onOpenAuth('sign-in')} className="rounded-lg px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">Sign In</button>
+            <button type="button" onClick={() => onOpenAuth('sign-up')} className="rounded-lg px-2 py-2 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50 dark:text-brand-300 dark:hover:bg-brand-950/50">Sign Up</button>
             <Button variant="outline" size="sm" onClick={onBookDemo}>Book a Demo</Button>
             <Button size="sm" onClick={onStartTrial}>Start Free Trial</Button>
           </div>
@@ -364,7 +366,8 @@ export function Navbar({ theme, onToggleTheme, onStartTrial, onBookDemo }: Navba
           <div className="grid grid-cols-1 gap-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <Button fullWidth onClick={() => { closeMenus(); onStartTrial(); }}>Start Free Trial</Button>
             <Button variant="outline" fullWidth onClick={() => { closeMenus(); onBookDemo(); }}>Book a Demo</Button>
-            <a href={getLoginUrl()} target="_blank" rel="noreferrer" onClick={closeMenus} className="py-2 text-center text-sm font-semibold text-slate-600 hover:text-brand-700 dark:text-slate-300">Sign in to existing workspace →</a>
+            <button type="button" onClick={() => { closeMenus(); onOpenAuth('sign-in'); }} className="py-2 text-center text-sm font-semibold text-slate-600 hover:text-brand-700 dark:text-slate-300">Sign In</button>
+            <button type="button" onClick={() => { closeMenus(); onOpenAuth('sign-up'); }} className="py-2 text-center text-sm font-semibold text-brand-700 hover:text-brand-800 dark:text-brand-300">Sign Up</button>
           </div>
         </div>
       ) : null}
@@ -377,7 +380,7 @@ export function Navbar({ theme, onToggleTheme, onStartTrial, onBookDemo }: Navba
       return (
         <div
           ref={menuPanelRef}
-          className="fixed left-1/2 z-[60] hidden w-[calc(100vw-2rem)] max-w-[1120px] -translate-x-1/2 pt-3 lg:block"
+          className="fixed left-1/2 z-[60] hidden w-[calc(100vw-2rem)] max-w-[1120px] -translate-x-1/2 lg:block"
           style={{ top: `${megaMenuTop}px` }}
           onPointerLeave={(event) => {
             if (event.pointerType === 'touch') return;

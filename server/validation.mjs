@@ -1,9 +1,7 @@
 const maxBodyBytes = 16_384;
 const allowedPlans = new Set(['Starter', 'Professional', 'Enterprise']);
 const allowedTeamSizes = new Set(['1–10 employees', '11–50 employees', '51–200 employees', '200+ employees']);
-const allowedSlots = new Set(['10:30 AM IST', '12:00 PM IST', '03:00 PM IST', '04:30 PM IST']);
-const allowedInterests = new Set(['Full HRMS Walkthrough', 'Face Biometric Attendance', 'Payroll & Form 16', 'Multi-Tenant Enterprise Setup']);
-const slotSeconds = new Map([['10:30 AM IST', 10 * 3600 + 30 * 60], ['12:00 PM IST', 12 * 3600], ['03:00 PM IST', 15 * 3600], ['04:30 PM IST', 16 * 3600 + 30 * 60]]);
+const allowedEmployeeCounts = new Set(['1–10', '11–50', '51–200', '201–500', '501+']);
 const text = (value, max = 200) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value);
 
@@ -43,18 +41,13 @@ function validateDemo(body) {
   const companyName = text(body.companyName, 160);
   const workEmail = text(body.workEmail, 254).toLowerCase();
   const phoneNumber = text(body.phoneNumber, 40);
-  // Validate the complete string. Truncating malformed date input could turn
-  // it into a different, valid calendar date.
-  const preferredDate = typeof body.preferredDate === 'string' ? body.preferredDate.trim() : '';
-  const preferredTimeSlot = text(body.preferredTimeSlot, 40);
-  const productInterest = text(body.productInterest, 80);
-  const additionalRequirements = text(body.additionalRequirements, 500);
-  const clock = getIstClock();
+  const designation = text(body.designation, 120);
+  const employeeCount = text(body.employeeCount, 20);
+  const country = text(body.country, 80);
   if (fullName.length < 2 || companyName.length < 2 || !validEmail(workEmail)) throw Object.assign(new Error('Please provide a valid name, company, and work email.'), { status: 400 });
   if (!/^[+\d\s\-()]+$/.test(phoneNumber) || phoneNumber.replace(/\D/g, '').length < 7 || phoneNumber.replace(/\D/g, '').length > 15) throw Object.assign(new Error('Please provide a valid phone number.'), { status: 400 });
-  if (!isRealCalendarDate(preferredDate) || preferredDate < clock.todayIso || !allowedSlots.has(preferredTimeSlot) || !allowedInterests.has(productInterest)) throw Object.assign(new Error('Please choose a valid future date, time, and product interest.'), { status: 400 });
-  if (preferredDate === clock.todayIso && slotSeconds.get(preferredTimeSlot) <= clock.seconds) throw Object.assign(new Error('That time has passed in India. Please choose another slot or date.'), { status: 400 });
-  return { fullName, companyName, workEmail, phoneNumber, preferredDate, preferredTimeSlot, productInterest, additionalRequirements, status: 'Pending Approval' };
+  if (designation.length < 2 || !allowedEmployeeCounts.has(employeeCount) || country.length < 2) throw Object.assign(new Error('Please provide a valid designation, employee count, and country.'), { status: 400 });
+  return { fullName, companyName, workEmail, phoneNumber, designation, employeeCount, country, status: 'PENDING' };
 }
 
 function validateTrial(body) {

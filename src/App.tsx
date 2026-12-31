@@ -4,6 +4,7 @@ import { Navbar } from './components/layout/Navbar';
 import { ModulePage } from './components/pages/ModulePage';
 import { ExperiencePage } from './components/pages/ExperiencePage';
 import { DemoModal } from './components/modals/DemoModal';
+import { AuthEntryModal, type AuthEntryMode } from './components/modals/AuthEntryModal';
 import { TrialModal } from './components/modals/TrialModal';
 import { ComparisonAndModules } from './components/sections/ComparisonAndModules';
 import { CtaBanner } from './components/sections/CtaBanner';
@@ -25,6 +26,7 @@ export function App() {
   const { theme, toggleTheme } = useTheme();
   const [trialModal, setTrialModal] = useState<TrialModalState>({ open: false });
   const [demoOpen, setDemoOpen] = useState(false);
+  const [authEntryMode, setAuthEntryMode] = useState<AuthEntryMode | null>(null);
   const [pathname, setPathname] = useState(() => window.location.pathname.replace(/\/+$/, '') || '/');
   const [hash, setHash] = useState(() => window.location.hash);
   const previousPathname = useRef(pathname);
@@ -82,6 +84,8 @@ export function App() {
   const closeTrial = () => {
     setTrialModal((prev) => ({ ...prev, open: false }));
   };
+  const openAuthEntry = (mode: AuthEntryMode) => setAuthEntryMode(mode);
+  const closeAuthEntry = () => setAuthEntryMode(null);
 
   return (
     <div className="min-h-screen bg-white text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
@@ -90,6 +94,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onStartTrial={() => openTrial()}
         onBookDemo={() => setDemoOpen(true)}
+        onOpenAuth={openAuthEntry}
       />
 
       {modulePage ? (
@@ -141,6 +146,7 @@ export function App() {
       <Footer
         onStartTrial={() => openTrial()}
         onBookDemo={() => setDemoOpen(true)}
+        onOpenAuth={openAuthEntry}
       />
 
       <TrialModal
@@ -148,9 +154,11 @@ export function App() {
         initialEmail={trialModal.initialEmail}
         initialPlan={trialModal.initialPlan}
         onClose={closeTrial}
+        onOpenAuth={openAuthEntry}
       />
 
       <DemoModal open={demoOpen} onClose={() => setDemoOpen(false)} onSubmitRequest={async (payload) => { await submitDemoRequest(payload); }} />
+      <AuthEntryModal open={authEntryMode !== null} initialMode={authEntryMode ?? 'sign-in'} onClose={closeAuthEntry} />
     </div>
   );
 }

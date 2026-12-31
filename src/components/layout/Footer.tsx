@@ -1,10 +1,12 @@
 import { Globe, Mail } from 'lucide-react';
-import { ENV, getLoginUrl } from '../../config/env';
+import { ENV } from '../../config/env';
 import { Container } from '../ui/Container';
+import type { AuthEntryMode } from '../modals/AuthEntryModal';
 
 interface FooterProps {
   onStartTrial: () => void;
   onBookDemo: () => void;
+  onOpenAuth: (mode: AuthEntryMode) => void;
 }
 
 const FOOTER_COLUMNS = [
@@ -38,7 +40,7 @@ const FOOTER_COLUMNS = [
   },
 ];
 
-export function Footer({ onStartTrial, onBookDemo }: FooterProps) {
+export function Footer({ onStartTrial, onBookDemo, onOpenAuth }: FooterProps) {
   const resolveHref = (href: string) =>
     href.startsWith('#') && window.location.pathname !== '/' ? `/${href}` : href;
 
@@ -124,14 +126,14 @@ export function Footer({ onStartTrial, onBookDemo }: FooterProps) {
                 </button>
               </li>
               <li>
-                <a
-                  href={getLoginUrl()}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-sm text-slate-400 transition-colors hover:text-white"
-                >
+                <button type="button" onClick={() => onOpenAuth('sign-in')} className="text-sm text-slate-400 transition-colors hover:text-white">
                   Workspace Sign In →
-                </a>
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onOpenAuth('sign-up')} className="text-sm text-brand-300 transition-colors hover:text-brand-200">
+                  Sign Up
+                </button>
               </li>
             </ul>
           </div>

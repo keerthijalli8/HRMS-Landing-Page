@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import { renderRequestNotifications } from './emailTemplates.mjs';
 import { isRateLimited } from './rateLimit.mjs';
 import { readBody, validateDemo, validateTrial } from './validation.mjs';
 
@@ -17,26 +18,8 @@ function matchesAdminKey(req, apiKey) {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
-function makeNotifications(record, leadNotifyEmail) {
-  const notifications = [{
-    id: randomUUID(),
-    kind: 'customer_confirmation',
-    recipient: record.workEmail,
-    subject: record.type === 'demo' ? 'We received your demo request' : 'We received your trial request',
-    body: `Hello ${record.fullName},\n\nWe received your ${record.type} request for ${record.companyName}. Its current status is ${record.status}. Our team will follow up with the next steps.\n\nTechnomold HRMS`,
-  }];
-  if (leadNotifyEmail) notifications.push({
-    id: randomUUID(),
-    kind: 'internal_alert',
-    recipient: leadNotifyEmail,
-    subject: `New ${record.type} request: ${record.companyName}`,
-    body: `A ${record.type} request was submitted by ${record.fullName} (${record.workEmail}) for ${record.companyName}. Status: ${record.status}.`,
-  });
-  return notifications;
-}
-
 function validStatus(type, status) {
-  if (type === 'demo') return ['Pending Approval', 'Approved', 'Rejected'].includes(status);
+  if (type === 'demo') return ['PENDING', 'APPROVED', 'REJECTED', 'REGISTRATION_PENDING'].includes(status);
   return ['Pending Setup', 'Setup', 'Rejected'].includes(status);
 }
 
@@ -94,6 +77,8 @@ export function createApiServer({ repository, env = process.env, logger = consol
         const existing = await repository.getById(id);
         if (!existing) return send(res, 404, { error: 'Request not found.' });
         if (!validStatus(existing.type, body.status)) return send(res, 400, { error: 'That status is not valid for this request type.' });
+        if (existing.type === 'demo' && existing.status !== 'PENDING') return send(res, 409, { error: 'This demo request has already been reviewed.' });
+        if (existing.type === 'demo' && body.status === 'REGISTRATION_PENDING') return send(res, 400, { error: 'Company registration can only begin through the approved secure registration workflow.' });
         return send(res, 200, { data: await repository.updateStatus(id, body.status) });
       }
 
@@ -104,7 +89,7 @@ export function createApiServer({ repository, env = process.env, logger = consol
       const type = pathname.endsWith('demo-requests') ? 'demo' : 'trial';
       const data = type === 'demo' ? validateDemo(body) : validateTrial(body);
       const record = { id: randomUUID(), type, createdAt: new Date().toISOString(), ...data };
-      const notifications = makeNotifications(record, leadNotifyEmail);
+      const notifications = renderRequestNotifications(record, leadNotifyEmail).map((notification) => ({ id: randomUUID(), ...notification }));
       await repository.create(record, notifications);
       return send(res, 201, { data: { id: record.id, status: record.status, createdAt: record.createdAt, notificationsQueued: notifications.length } });
     } catch (error) {

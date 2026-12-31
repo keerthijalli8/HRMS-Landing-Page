@@ -17,10 +17,18 @@ const schema = `
     recipient TEXT NOT NULL,
     subject TEXT NOT NULL,
     body TEXT NOT NULL,
+    html_body TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'failed')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 4),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_error TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     sent_at TIMESTAMPTZ
   );
+  ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+  ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS last_error TEXT;
+  ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS html_body TEXT NOT NULL DEFAULT '';
   CREATE INDEX IF NOT EXISTS notification_outbox_status_created_idx ON notification_outbox (status, created_at);
 `;
 
@@ -37,13 +45,16 @@ function mapNotification(row) {
     recipient: row.recipient,
     subject: row.subject,
     body: row.body,
+    htmlBody: row.html_body,
     status: row.status,
+    attemptCount: row.attempt_count,
+    lastError: row.last_error,
     createdAt: row.created_at,
     sentAt: row.sent_at,
   };
 }
 
-export async function createRequestRepository({ databaseUrl = process.env.DATABASE_URL } = {}) {
+export async function createRequestRepository({ databaseUrl = process.env.DATABASE_URL, claimLeaseSeconds = 300 } = {}) {
   if (!databaseUrl) throw new Error('DATABASE_URL must be configured before the request API can start.');
   const pool = new Pool({ connectionString: databaseUrl, max: 10 });
   await pool.query(schema);
@@ -62,9 +73,9 @@ export async function createRequestRepository({ databaseUrl = process.env.DATABA
         );
         for (const notification of notifications) {
           await client.query(
-            `INSERT INTO notification_outbox (id, request_id, kind, recipient, subject, body)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [notification.id, id, notification.kind, notification.recipient, notification.subject, notification.body],
+            `INSERT INTO notification_outbox (id, request_id, kind, recipient, subject, body, html_body)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [notification.id, id, notification.kind, notification.recipient, notification.subject, notification.body, notification.html],
           );
         }
         await client.query('COMMIT');
@@ -121,21 +132,57 @@ export async function createRequestRepository({ databaseUrl = process.env.DATABA
       return result.rowCount === 1;
     },
 
-    async listQueuedNotifications(limit = 50) {
-      const result = await pool.query(
-        `SELECT id, request_id, kind, recipient, subject, body, status, created_at, sent_at
-         FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT $1`,
-        [limit],
-      );
-      return result.rows.map(mapNotification);
+    async claimQueuedNotifications(limit = 50) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `UPDATE notification_outbox SET status = 'failed',
+             last_error = COALESCE(last_error, 'Worker lease expired after the final attempt.')
+           WHERE status = 'queued' AND attempt_count >= 4 AND next_attempt_at <= NOW()`,
+        );
+        const result = await client.query(
+          `WITH ready AS (
+             SELECT id FROM notification_outbox
+             WHERE status = 'queued' AND attempt_count < 4 AND next_attempt_at <= NOW()
+             ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED
+           )
+           UPDATE notification_outbox AS outbox
+           SET attempt_count = outbox.attempt_count + 1,
+               next_attempt_at = NOW() + ($2::integer * INTERVAL '1 second')
+           FROM ready
+           WHERE outbox.id = ready.id
+           RETURNING outbox.id, outbox.request_id, outbox.kind, outbox.recipient,
+             outbox.subject, outbox.body, outbox.html_body, outbox.status, outbox.attempt_count,
+             outbox.last_error, outbox.created_at, outbox.sent_at`,
+          [limit, claimLeaseSeconds],
+        );
+        await client.query('COMMIT');
+        return result.rows.map(mapNotification);
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
     },
 
     async markNotificationSent(id) {
       await pool.query(`UPDATE notification_outbox SET status = 'sent', sent_at = NOW() WHERE id = $1`, [id]);
     },
 
-    async markNotificationFailed(id) {
-      await pool.query(`UPDATE notification_outbox SET status = 'failed' WHERE id = $1`, [id]);
+    async markNotificationFailed(id, attemptCount, errorMessage = '') {
+      const delaysSeconds = [60, 300, 900];
+      const nextDelay = attemptCount >= 4 ? 0 : delaysSeconds[Math.max(0, attemptCount - 1)];
+      const result = await pool.query(
+        `UPDATE notification_outbox
+         SET status = CASE WHEN attempt_count >= 4 THEN 'failed' ELSE 'queued' END,
+             next_attempt_at = NOW() + ($2::integer * INTERVAL '1 second'),
+             last_error = $3
+         WHERE id = $1`,
+        [id, nextDelay, String(errorMessage).slice(0, 1000)],
+      );
+      return result.rowCount === 1;
     },
 
     async close() { await pool.end(); },

@@ -55,22 +55,9 @@ async function withApi(options, run) {
   try { await run(api); } finally { await closeServer(api.server); }
 }
 
-const futureDate = () => {
-  const today = todayIST();
-  const [year, month, day] = today.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day + 1));
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-};
-const todayIST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-const yesterdayIST = () => {
-  const [year, month, day] = todayIST().split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day - 1));
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-};
 const demoPayload = (extra = {}) => ({
   fullName: 'API Test Demo', companyName: 'Test Company', workEmail: 'demo@example.test',
-  phoneNumber: '+91 9876543210', preferredDate: futureDate(), preferredTimeSlot: '10:30 AM IST',
-  productInterest: 'Full HRMS Walkthrough', additionalRequirements: 'Automated API test', ...extra,
+  phoneNumber: '+91 9876543210', designation: 'HR Manager', employeeCount: '11–50', country: 'India', ...extra,
 });
 const trialPayload = (extra = {}) => ({
   fullName: 'API Test Trial', companyName: 'Test Company', workEmail: 'trial@example.test',
@@ -87,7 +74,7 @@ test('health, valid demo and trial requests, correct fields, and queued confirma
     assert.deepEqual(await health.json(), { status: 'ok' });
 
     for (const [path, payload, type, status] of [
-      ['/api/v1/demo-requests', demoPayload({ workEmail: 'demo-check@example.test' }), 'demo', 'Pending Approval'],
+      ['/api/v1/demo-requests', demoPayload({ workEmail: 'demo-check@example.test' }), 'demo', 'PENDING'],
       ['/api/v1/trial-requests', trialPayload({ workEmail: 'trial-check@example.test' }), 'trial', 'Pending Setup'],
     ]) {
       const response = await sendJson(baseUrl, path, payload);
@@ -104,34 +91,28 @@ test('health, valid demo and trial requests, correct fields, and queued confirma
       assert.equal(queued.length, 2);
       assert.ok(queued.some((item) => item.kind === 'customer_confirmation' && item.recipient === payload.workEmail));
       assert.ok(queued.some((item) => item.kind === 'internal_alert' && item.recipient === 'sales@example.test'));
+      const customerConfirmation = queued.find((item) => item.kind === 'customer_confirmation');
+      assert.ok(customerConfirmation.body.includes(payload.companyName));
+      assert.match(customerConfirmation.html, /Technomold HRMS/);
+      assert.ok(customerConfirmation.html.includes(type === 'demo' ? payload.designation : payload.plan));
     }
   });
 });
 
-test('date validation rejects impossible, past, and untruncated overlong dates plus passed IST slots', async (t) => {
-  const fixedToday = todayIST();
-  t.mock.timers.enable({ apis: ['Date'], now: new Date(`${fixedToday}T06:00:00.000Z`) });
-  try {
-    await withApi({}, async ({ baseUrl }) => {
-      for (const [label, date, slot] of [
-        ['impossible calendar date', '2099-99-99', '03:00 PM IST'],
-        ['past date', yesterdayIST(), '03:00 PM IST'],
-        ['overlong date suffix', '2030-01-15oops', '03:00 PM IST'],
-        ['passed IST slot', fixedToday, '10:30 AM IST'],
-      ]) {
-        const response = await sendJson(baseUrl, '/api/v1/demo-requests', demoPayload({ preferredDate: date, preferredTimeSlot: slot }));
-        assert.equal(response.status, 400, `${label} should return 400`);
-      }
-    });
-  } finally { t.mock.timers.reset(); }
+test('demo requests validate every basic field and reject invalid employee counts', async () => {
+  await withApi({}, async ({ baseUrl }) => {
+    for (const payload of [
+      demoPayload({ designation: '' }), demoPayload({ employeeCount: 'anyone' }), demoPayload({ country: '' }),
+      demoPayload({ phoneNumber: 'phone' }), demoPayload({ workEmail: 'invalid' }),
+    ]) assert.equal((await sendJson(baseUrl, '/api/v1/demo-requests', payload)).status, 400);
+  });
 });
 
 test('invalid demo and trial fields return 400', async () => {
   await withApi({}, async ({ baseUrl }) => {
     const demoCases = [
       {}, demoPayload({ fullName: 123 }), demoPayload({ workEmail: 'bad@invalid' }),
-      demoPayload({ phoneNumber: 'phone' }), demoPayload({ preferredTimeSlot: '08:00 AM IST' }),
-      demoPayload({ productInterest: 'Unknown Product' }),
+      demoPayload({ phoneNumber: 'phone' }), demoPayload({ employeeCount: 'huge' }),
     ];
     for (const payload of demoCases) assert.equal((await sendJson(baseUrl, '/api/v1/demo-requests', payload)).status, 400);
   });
@@ -198,14 +179,14 @@ test('request management requires a configured bearer key, lists filters, and up
     assert.equal(listed.total, 1);
     assert.equal(listed.requests[0].id, created.id);
     const updatedResponse = await fetch(`${baseUrl}/api/v1/requests/${created.id}`, {
-      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'Approved' }),
+      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }),
     });
     assert.equal(updatedResponse.status, 200);
-    assert.equal((await updatedResponse.json()).data.status, 'Approved');
+    assert.equal((await updatedResponse.json()).data.status, 'APPROVED');
     const invalidStatus = await fetch(`${baseUrl}/api/v1/requests/${created.id}`, {
-      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'Setup' }),
+      method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'REGISTRATION_PENDING' }),
     });
-    assert.equal(invalidStatus.status, 400);
+    assert.equal(invalidStatus.status, 409);
   });
 });
 

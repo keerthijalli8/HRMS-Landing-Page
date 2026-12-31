@@ -1,16 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, CheckCircle2, ExternalLink } from 'lucide-react';
-import { getLoginUrl } from '../../config/env';
+import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { PRICING_PLANS } from '../../data';
 import { submitTrialRequest } from '../../services/api';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
+import type { AuthEntryMode } from './AuthEntryModal';
 
 interface TrialModalProps {
   open: boolean;
   initialEmail?: string;
   initialPlan?: string;
   onClose: () => void;
+  onOpenAuth: (mode: AuthEntryMode) => void;
 }
 
 export function TrialModal({
@@ -18,6 +19,7 @@ export function TrialModal({
   initialEmail = '',
   initialPlan = 'Professional',
   onClose,
+  onOpenAuth,
 }: TrialModalProps) {
   const [fullName, setFullName] = useState('');
   const [company, setCompany] = useState('');
@@ -30,10 +32,13 @@ export function TrialModal({
 
   useEffect(() => {
     if (open) {
+      setFullName('');
+      setCompany('');
       setEmail(initialEmail);
       setPlan(initialPlan);
       setError('');
       setSubmitted(false);
+      setIsSubmitting(false);
     }
   }, [open, initialEmail, initialPlan]);
 
@@ -63,10 +68,10 @@ export function TrialModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={submitted ? 'Your trial workspace request is ready!' : 'Start your 14-day free trial'}
+      title={submitted ? 'Trial request received' : 'Start your 14-day free trial'}
       subtitle={
         submitted
-          ? 'Your request has been sent to the Technomold team. They will follow up with workspace setup details.'
+          ? 'Your request is pending setup review. The Technomold team will follow up about next steps.'
           : 'No credit card required. Full access to Face ID, GPS, Leave & Payroll modules.'
       }
     >
@@ -81,23 +86,12 @@ export function TrialModal({
             </p>
             <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               We&apos;ve captured your request for <strong>{company}</strong> ({plan} plan ·{' '}
-              {teamSize}) under <strong>{email}</strong>.
+              {teamSize}) under <strong>{email}</strong>. Workspace access is not active yet.
             </p>
           </div>
-          <div className="flex flex-col gap-2.5 pt-2 sm:flex-row">
-            <a
-              href={getLoginUrl()}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-700"
-            >
-              Open HRMS App
-              <ExternalLink className="h-4 w-4" />
-            </a>
-            <Button variant="outline" onClick={onClose} className="flex-1">
-              Back to Landing Page
-            </Button>
-          </div>
+          <Button variant="outline" onClick={onClose} className="w-full">
+            Back to Landing Page
+          </Button>
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -112,6 +106,9 @@ export function TrialModal({
               <input
                 id="trial-name"
                 type="text"
+                autoComplete="name"
+                maxLength={120}
+                required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="e.g. Ananya Reddy"
@@ -128,6 +125,9 @@ export function TrialModal({
               <input
                 id="trial-company"
                 type="text"
+                autoComplete="organization"
+                maxLength={160}
+                required
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
                 placeholder="e.g. Acme Tech Pvt Ltd"
@@ -146,6 +146,9 @@ export function TrialModal({
             <input
               id="trial-email"
               type="email"
+              autoComplete="email"
+              maxLength={254}
+              required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@company.in"
@@ -196,7 +199,7 @@ export function TrialModal({
           </div>
 
           {error ? (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+            <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
               {error}
             </p>
           ) : null}
@@ -207,14 +210,9 @@ export function TrialModal({
           </Button>
           <p className="text-center text-[11px] text-slate-400">
             Already have an account?{' '}
-            <a
-              href={getLoginUrl()}
-              target="_blank"
-              rel="noreferrer"
-              className="font-semibold text-brand-600 hover:underline dark:text-brand-400"
-            >
-              Sign in here
-            </a>
+            <button type="button" onClick={() => { onClose(); onOpenAuth('sign-in'); }} className="font-semibold text-brand-600 hover:underline dark:text-brand-400">Sign in here</button>
+            {' · '}
+            <button type="button" onClick={() => { onClose(); onOpenAuth('sign-up'); }} className="font-semibold text-brand-600 hover:underline dark:text-brand-400">Sign up</button>
           </p>
         </form>
       )}
